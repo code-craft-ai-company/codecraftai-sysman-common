@@ -679,7 +679,10 @@ class PythonEnvironmentManagementBase(BaseFeatureManager, ABC):
             it recursively, and is the last step of :meth:`deploy` so that
             files pip created are covered too.
 
-            Skipped when the environment root already reports ``owner``.  The
+            Skipped when the environment root already reports ``owner``.  A
+            ``user:group`` owner is compared with both halves of the probe on a
+            layout that supports owner groups, so a group-only change is still
+            applied; a bare ``user`` is compared with the user half only.  The
             probe reads only the root, not the whole tree: a partially-owned
             tree is the outcome of an interrupted ``chown``, and re-running
             the command is the cheapest way to converge it.
@@ -704,9 +707,15 @@ class PythonEnvironmentManagementBase(BaseFeatureManager, ABC):
             )
             return dry_result
 
-        current = self.get_owner(path=path)
-        if current is not None:
-            wanted = self._layout.normalise_owner(owner)
+        raw_current = self._query_owner(path=path)
+        if raw_current is not None:
+            if ":" in owner and self._layout.supports_owner_group:
+                # The caller asked for a group too, so the group half must match as well.
+                current = raw_current
+                wanted = owner.strip()
+            else:
+                current = self._layout.normalise_owner(raw_current)
+                wanted = self._layout.normalise_owner(owner)
             if current == wanted:
                 skipped = self._build_result(
                     status=PythonEnvActionStatus.SKIPPED,
@@ -729,6 +738,25 @@ class PythonEnvironmentManagementBase(BaseFeatureManager, ABC):
             :returns: The normalised owner, or ``None`` when the probe fails
                       (the path is absent, or the platform tool is missing).
         """
+        raw_owner = self._query_owner(path=path)
+
+        if raw_owner is None:
+            rtnval: Optional[str] = None
+            return rtnval
+
+        rtnval = self._layout.normalise_owner(raw_owner)
+        return rtnval
+
+    def _query_owner(self, *, path: str) -> Optional[str]:
+        """
+            Run the layout's owner probe on the environment root and return its
+            stripped output, before normalisation (``user:group`` on POSIX).
+
+            :param path: The environment root.
+
+            :returns: The stripped probe output, or ``None`` when the probe fails
+                      or reports nothing.
+        """
         command = self._layout.build_query_owner_argv(path=path)
         run_result = self._runner.run(list(command), elevated=False)
 
@@ -741,7 +769,7 @@ class PythonEnvironmentManagementBase(BaseFeatureManager, ABC):
             rtnval = None
             return rtnval
 
-        rtnval = self._layout.normalise_owner(stripped)
+        rtnval = stripped
         return rtnval
 
     def deploy(self, spec: PythonEnvSpec) -> PythonEnvDeployResult:
@@ -1466,12 +1494,19 @@ class PythonEnvironmentManagementBase(BaseFeatureManager, ABC):
             rtnval = installed_tuple < wanted_tuple
             return rtnval
         if operator == "~=":
-            # ``~= X.Y.Z`` means ``>= X.Y.Z, == X.Y.*``.
-            if len(wanted_tuple) < 2:
+            # ``~= X.Y.Z`` means ``>= X.Y.Z, == X.Y.*``.  The prefix length comes
+            # from the clause as written: the zero-stripped tuple would turn
+            # ``~=1.4.0`` into ``~=1.4`` (``== 1.*``).  The prefix compares the
+            # raw components, zero-padded to the prefix length.
+            wanted_parts = [int(piece) for piece in wanted.split(".")]
+            if len(wanted_parts) < 2:
                 rtnval = False
                 return rtnval
-            prefix_len = len(wanted_tuple) - 1
-            same_prefix = installed_tuple[:prefix_len] == wanted_tuple[:prefix_len]
+            prefix_len = len(wanted_parts) - 1
+            installed_parts = [int(piece) for piece in installed.split(".")]
+            while len(installed_parts) < prefix_len:
+                installed_parts.append(0)
+            same_prefix = installed_parts[:prefix_len] == wanted_parts[:prefix_len]
             rtnval = same_prefix and installed_tuple >= wanted_tuple
             return rtnval
 
