@@ -1146,6 +1146,28 @@ def test_requirement_probe_ordering_and_compatible_release():
     return
 
 
+def test_compatible_release_with_trailing_zero_keeps_the_full_prefix():
+    """
+        MYT-464: PEP 440 '~=1.4.0' means '>=1.4.0, ==1.4.*'; the trailing zero
+        still counts towards the prefix.
+    """
+    testbase.assert_equal(_satisfied("foo~=1.4.0", [("foo", "1.9.0")]), False)
+    testbase.assert_equal(_satisfied("foo~=2.0.0", [("foo", "2.5.1")]), False)
+    testbase.assert_equal(_satisfied("foo~=1.10.0", [("foo", "1.11.0")]), False)
+    return
+
+
+def test_compatible_release_with_trailing_zero_still_accepts_the_same_series():
+    """
+        MYT-464 guard: versions inside the series still satisfy '~=' clauses.
+    """
+    testbase.assert_equal(_satisfied("foo~=1.4.0", [("foo", "1.4.7")]), True)
+    testbase.assert_equal(_satisfied("foo~=1.4.0", [("foo", "1.4")]), True)
+    testbase.assert_equal(_satisfied("foo~=1.4", [("foo", "1.9.0")]), True)
+    testbase.assert_equal(_satisfied("foo~=2.0", [("foo", "2.5.1")]), True)
+    return
+
+
 def test_requirement_probe_defers_to_pip_when_uncertain():
     """
         Pre-release versions, URLs, editable and path requirements are
@@ -1320,6 +1342,37 @@ def test_set_owner_skipped_when_already_owned():
 
     testbase.assert_equal(result.status, PythonEnvActionStatus.SKIPPED)
     testbase.assert_equal(result.message, "environment is already owned by the requested owner")
+    testbase.assert_equal(_write_calls(runner), [])
+    return
+
+
+def test_set_owner_applies_a_group_change_when_the_user_already_matches():
+    """
+        MYT-463: a tree owned by agent:staff is re-owned for 'agent:www-data'
+        rather than reported SKIPPED.
+    """
+    runner = _MockCommandRunner()
+    _seed_owner(runner, "agent:staff")
+    manager = _make_manager(runner, PythonEnvManagerConfig(elevated=True))
+
+    result = manager.set_owner(path=_VENV, owner="agent:www-data")
+
+    testbase.assert_equal(result.status, PythonEnvActionStatus.SUCCESS)
+    testbase.assert_equal([c["args"] for c in _write_calls(runner)], [["chown", "-R", "agent:www-data", _VENV]])
+    return
+
+
+def test_set_owner_skipped_when_user_and_group_both_match():
+    """
+        MYT-463 guard: 'agent:staff' on a tree owned by agent:staff is SKIPPED.
+    """
+    runner = _MockCommandRunner()
+    _seed_owner(runner, "agent:staff")
+    manager = _make_manager(runner)
+
+    result = manager.set_owner(path=_VENV, owner="agent:staff")
+
+    testbase.assert_equal(result.status, PythonEnvActionStatus.SKIPPED)
     testbase.assert_equal(_write_calls(runner), [])
     return
 
