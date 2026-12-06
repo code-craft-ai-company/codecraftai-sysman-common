@@ -385,15 +385,27 @@ class WindowsPythonEnvironmentLayout(PythonEnvironmentLayout):
         return rtnval
 
 
+#: Every character the PowerShell tokenizer accepts as a single quote: the ASCII apostrophe and
+#: U+2018, U+2019, U+201A, U+201B.  Any of them closes a single-quoted literal.
+POWERSHELL_SINGLE_QUOTE_CHARACTERS = "'\u2018\u2019\u201a\u201b"
+
+
 def escape_powershell_single_quoted(*, value: str) -> str:
     """
         Escape a string for inclusion inside PowerShell single quotes.
 
+        PowerShell treats the ASCII apostrophe and the typographic quotes U+2018, U+2019, U+201A and
+        U+201B alike as single-quote delimiters, so each of them is doubled (a doubled quote is a
+        literal quote inside the string).  No other character is special in a single-quoted literal.
+
         :param value: Raw text.
 
-        :returns: The text with every ``'`` doubled.
+        :returns: The text with every single-quote character doubled.
     """
-    rtnval = value.replace("'", "''")
+    rtnval = "".join(
+        ch + ch if ch in POWERSHELL_SINGLE_QUOTE_CHARACTERS else ch
+        for ch in value
+    )
     return rtnval
 
 
@@ -402,5 +414,6 @@ __all__ = [
     "PosixPythonEnvironmentLayout",
     "PythonEnvironmentLayout",
     "WindowsPythonEnvironmentLayout",
+    "POWERSHELL_SINGLE_QUOTE_CHARACTERS",
     "escape_powershell_single_quoted",
 ]
