@@ -25,6 +25,7 @@ from ccai.sysman.common.pythonenvironmentlayout import (
     PosixPythonEnvironmentLayout,
     PythonEnvironmentLayout,
     WindowsPythonEnvironmentLayout,
+    escape_powershell_single_quoted,
 )
 from ccai.sysman.common.pythonenvironmentmanagementbase import (
     DETAIL_ELEVATION_BLOCKED,
@@ -237,6 +238,27 @@ def test_windows_layout_escapes_single_quotes_and_honours_executable():
     argv = layout.build_remove_tree_argv(path=r"C:\it's\venv")
     testbase.assert_equal(argv[0], r"C:\ps\pwsh.exe")
     testbase.assert_equal(argv[4], "Remove-Item -LiteralPath 'C:\\it''s\\venv' -Recurse -Force")
+    return
+
+
+def test_windows_layout_doubles_typographic_single_quotes():
+    """
+        PowerShell also closes a single-quoted literal on U+2018, U+2019,
+        U+201A and U+201B, so each of them is doubled like the apostrophe;
+        otherwise a path such as ``C:\\x\u2019; Remove-Item C:\\ #`` would run
+        a second command.
+    """
+    layout = WindowsPythonEnvironmentLayout()
+    path = "C:\\x\u2018a\u2019b\u201ac\u201bd'e"
+    argv = layout.build_remove_tree_argv(path=path)
+    testbase.assert_equal(
+        argv[4],
+        "Remove-Item -LiteralPath 'C:\\x\u2018\u2018a\u2019\u2019b\u201a\u201ac\u201b\u201bd''e' -Recurse -Force",
+    )
+    testbase.assert_equal(
+        escape_powershell_single_quoted(value="a\u2019; Remove-Item C:\\ #"),
+        "a\u2019\u2019; Remove-Item C:\\ #",
+    )
     return
 
 
