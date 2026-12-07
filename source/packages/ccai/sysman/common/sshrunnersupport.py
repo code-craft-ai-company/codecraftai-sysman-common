@@ -6,7 +6,11 @@
     ``ICommandRunner`` protocol.  What they have in common lives here:
 
     - :data:`SSH_RUNNER_CAPABILITIES`: the optional runner features an
-      SshAgent-backed runner delivers.
+      SshAgent-backed runner delivers; :data:`SSH_STREAMING_RUNNER_CAPABILITIES`
+      adds ``streaming_output`` for runners built on interop 2.1.0 or later.
+    - :class:`OutputStreamRelay`: passes the output chunks of
+      ``SshAgent.run_cmd(on_output=, on_error=)`` (interop 2.1.0) on to a
+      runner caller's callbacks.
     - :func:`classify_ssh_error`: maps an exception from either interop
       SSH backend (``"paramiko"`` or ``"native"``) to one of the
       ``SSH_ERROR_*`` values, which every package's ``*SshErrorType``
@@ -26,10 +30,11 @@
     imported, so a library that is not loaded has nothing to match.
 """
 
+import codecs
 import socket
 import sys
 
-from typing import Any, Optional
+from typing import Any, Callable, Dict, Optional
 
 from ccai.aspects.aspectscmd import AspectsCmd
 from ccai.interfaces.icommandrunner import RunnerCapabilities
@@ -45,6 +50,18 @@ SSH_RUNNER_CAPABILITIES = RunnerCapabilities(
     private_stdin=True,
     binary_stdin=True,
     streaming_output=False,
+    secret_args=True,
+)
+
+#: The features of an SSH runner built on interop 2.1.0 or later, whose
+#: ``SshAgent.run_cmd`` passes output to callbacks while the command runs:
+#: :data:`SSH_RUNNER_CAPABILITIES` plus ``streaming_output`` (the runner
+#: accepts ``stream_output=True``).  A separate constant, so a runner released
+#: before it keeps declaring only what it implements.
+SSH_STREAMING_RUNNER_CAPABILITIES = RunnerCapabilities(
+    private_stdin=True,
+    binary_stdin=True,
+    streaming_output=True,
     secret_args=True,
 )
 
@@ -244,9 +261,105 @@ def lossless_output_bytes(text: Optional[str]) -> bytes:
     return rtnval
 
 
+class OutputStreamRelay:
+    """
+        Passes the output chunks of ``SshAgent.run_cmd(on_output=,
+        on_error=)`` on to a runner caller's ``on_output`` / ``on_error``
+        while the command runs (``stream_output=True``).
+
+        - With ``output_encoding`` the chunks (decoded by SshAgent from UTF-8
+          with :data:`LOSSLESS_DECODE_ERRORS`) are decoded again in that
+          encoding, incrementally, so a character split between two chunks
+          arrives whole; bytes not valid in it are kept (surrogateescape).
+        - An exception a caller's callback raises stops the command; the
+          runner re-raises it (:meth:`is_callback_error`) instead of turning
+          it into a failed command result.
+
+        :param on_output: The caller's stdout callback, or None.
+        :param on_error: The caller's stderr callback, or None.
+        :param output_encoding: The encoding the command writes, when it is
+                                not UTF-8 (the Windows runner), or None.
+    """
+
+    def __init__(self, on_output: Optional[Callable[[str], None]], on_error: Optional[Callable[[str], None]],
+                 *, output_encoding: Optional[str] = None):
+        self._callback_error: Optional[BaseException] = None
+        self._forwarders: Dict[str, "_ChunkForwarder"] = {}
+        for name, callback in (("on_output", on_output), ("on_error", on_error)):
+            if callback is not None:
+                self._forwarders[name] = _ChunkForwarder(self, callback, output_encoding)
+        return
+
+    def run_cmd_kwargs(self) -> Dict[str, Callable[[str], None]]:
+        """
+            :returns: The ``on_output`` / ``on_error`` keywords for
+                      ``SshAgent.run_cmd``, only those with a callback.
+        """
+        rtnval = {name: forwarder.forward for name, forwarder in self._forwarders.items()}
+        return rtnval
+
+    def finish(self):
+        """
+            Passes on what an incremental decoder still holds (only with
+            ``output_encoding``), once the command has finished.
+        """
+        for forwarder in self._forwarders.values():
+            forwarder.finish()
+        return
+
+    def is_callback_error(self, error: BaseException) -> bool:
+        """
+            :returns: True when ``error`` is the exception a caller's callback
+                      raised (the runner re-raises it).
+        """
+        rtnval = self._callback_error is not None and error is self._callback_error
+        return rtnval
+
+    def _record_callback_error(self, error: BaseException):
+        self._callback_error = error
+        return
+
+
+class _ChunkForwarder:
+    """
+        One callback of an :class:`OutputStreamRelay`.
+    """
+
+    def __init__(self, relay: OutputStreamRelay, callback: Callable[[str], None], output_encoding: Optional[str]):
+        self._relay = relay
+        self._callback = callback
+        self._decoder = None
+        if output_encoding is not None:
+            self._decoder = codecs.getincrementaldecoder(output_encoding)(errors=LOSSLESS_DECODE_ERRORS)
+        return
+
+    def forward(self, text: str):
+        if self._decoder is not None:
+            text = self._decoder.decode(lossless_output_bytes(text))
+        if len(text) > 0:
+            self._call(text)
+        return
+
+    def finish(self):
+        if self._decoder is not None:
+            text = self._decoder.decode(b"", final=True)
+            if len(text) > 0:
+                self._call(text)
+        return
+
+    def _call(self, text: str):
+        try:
+            self._callback(text)
+        except BaseException as callback_err:
+            self._relay._record_callback_error(callback_err)
+            raise
+        return
+
+
 __all__ = [
     "INTEROP_SSH_EXCEPTIONS_MODULE",
     "LOSSLESS_DECODE_ERRORS",
+    "OutputStreamRelay",
     "PARAMIKO_BUFFERED_PIPE_MODULE",
     "PARAMIKO_MODULE",
     "PERMISSIVE_EXPECTED_STATUS",
@@ -257,6 +370,7 @@ __all__ = [
     "SSH_ERROR_TIMEOUT",
     "SSH_ERROR_UNKNOWN",
     "SSH_RUNNER_CAPABILITIES",
+    "SSH_STREAMING_RUNNER_CAPABILITIES",
     "classify_ssh_error",
     "lossless_output_bytes",
     "run_aspects",
