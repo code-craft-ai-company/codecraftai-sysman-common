@@ -9,6 +9,7 @@
     is found.
 """
 
+import ast
 import base64
 import ctypes
 import hashlib
@@ -34,12 +35,13 @@ from ccai.sysman.common.sshpowershellcommand import (
 
 SECRETS = ["pa ss'\"$x`y`\n\n", "", "\u00fcn\u00ef", 'back\\\\"slash\\']
 
-# Prints its argv and stdin (repr), the working directory and CCAI_P3, and
-# exits with status 3.
+# Prints its argv and stdin (ascii(), so the output is ASCII whatever the
+# program's output encoding: cp1252 on Windows), the working directory and
+# CCAI_P3, and exits with status 3.
 PROGRAM = (
     "import os, sys; data = sys.stdin.buffer.read(); "
-    "print(repr(sys.argv[1:])); print(repr(data)); print(os.getcwd()); "
-    "print(repr(os.environ.get('CCAI_P3'))); sys.exit(3)"
+    "print(ascii(sys.argv[1:])); print(ascii(data)); print(ascii(os.getcwd())); "
+    "print(ascii(os.environ.get('CCAI_P3'))); sys.exit(3)"
 )
 
 
@@ -56,7 +58,7 @@ def _powershell_path():
     raise SkipError("The PowerShell runner script checks need PowerShell (powershell.exe or pwsh).")
 
 
-def _run(args, *, stdin=None, env=None, cwd=None, elevated=False, check_elevation=True):
+def _run(args, *, stdin=None, env=None, cwd=None, elevated=False, check_elevation=True, console_prefix=""):
     """
         Runs one command as the Windows SSH runner would, through the shell an
         SSH server uses on this platform.
@@ -74,8 +76,8 @@ def _run(args, *, stdin=None, env=None, cwd=None, elevated=False, check_elevatio
         if len(secret) > 2:
             testbase.assert_true(secret not in command_line)
     if os.name == "nt":
-        proc = subprocess.run(command_line, shell=True, input=channel_text.encode("ascii"), capture_output=True,
-                              timeout=180)
+        proc = subprocess.run(console_prefix + command_line, shell=True, input=channel_text.encode("ascii"),
+                              capture_output=True, timeout=180)
     else:
         proc = subprocess.run(["/bin/sh", "-c", command_line], input=channel_text.encode("ascii"),
                               capture_output=True, timeout=180)
@@ -175,12 +177,13 @@ def test_powershell_gives_the_program_exact_argv_bytes_cwd_and_env():
     expected_argv = [SECRETS[0], "plain", "", 'a "q" \u2019b \\', SECRETS[1], SECRETS[2], SECRETS[3], "tr\\\\"]
     payload = b"\x00\xff\r\nbin\x1a"
     status, stdout, stderr = _run(args, stdin=payload, env={"CCAI_P3": "v'1 \u2018"}, cwd=workdir)
-    lines = stdout.decode("utf-8").splitlines()
+    lines = stdout.decode("ascii").splitlines()
     testbase.assert_equal(status, 3, stderr)
-    testbase.assert_equal(lines[0], repr(expected_argv), stderr)
-    testbase.assert_equal(lines[1], repr(payload), stderr)
-    testbase.assert_equal(os.path.normcase(os.path.realpath(lines[2])), os.path.normcase(workdir))
-    testbase.assert_equal(lines[3], repr("v'1 \u2018"))
+    testbase.assert_equal(lines[0], ascii(expected_argv), stderr)
+    testbase.assert_equal(lines[1], ascii(payload), stderr)
+    reported_cwd = ast.literal_eval(lines[2])
+    testbase.assert_equal(os.path.normcase(os.path.realpath(reported_cwd)), os.path.normcase(workdir))
+    testbase.assert_equal(lines[3], ascii("v'1 \u2018"))
     return
 
 
@@ -235,4 +238,22 @@ def test_powershell_elevation_check_on_windows():
     else:
         testbase.assert_true(is_elevation_refusal(status, stderr), stderr)
         testbase.assert_equal(stdout, b"")
+    return
+
+
+def test_powershell_stdin_has_no_preamble_under_a_utf8_console():
+    """
+        With the console code page at 65001 (UTF-8), .NET would start the
+        program's stdin with a UTF-8 BOM; the program must get the payload
+        bytes only (and nothing at all without a payload).
+    """
+    if os.name != "nt":
+        raise SkipError("The console code page is Windows only.")
+    program = "import sys; print(ascii(sys.stdin.buffer.read()))"
+    status, stdout, stderr = _run([sys.executable, "-c", program], stdin=b"\x00ab",
+                                  console_prefix="chcp 65001 >NUL && ")
+    testbase.assert_equal(status, 0, stderr)
+    testbase.assert_equal(stdout.decode("ascii").strip(), ascii(b"\x00ab"))
+    status, stdout, stderr = _run([sys.executable, "-c", program], console_prefix="chcp 65001 >NUL && ")
+    testbase.assert_equal(stdout.decode("ascii").strip(), ascii(b""), stderr)
     return

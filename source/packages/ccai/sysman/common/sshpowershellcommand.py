@@ -126,6 +126,25 @@ $ccaiStartInfo.RedirectStandardInput = $true
 {working_directory}
 $ccaiPayload = [byte[]] @()
 {read_payload}
+# The program's stdin must get the payload bytes and nothing else.  .NET builds
+# the stdin writer with an encoding whose preamble (a UTF-8 BOM when the console
+# code page is 65001) it writes as the process starts, so an encoding without
+# one is used: StandardInputEncoding (.NET Core, PowerShell 7) or, on .NET
+# Framework (Windows PowerShell 5.1), Console.InputEncoding.
+$ccaiNoPreamble = New-Object System.Text.UTF8Encoding($false)
+if ($null -ne $ccaiStartInfo.GetType().GetProperty('StandardInputEncoding')) {{
+    $ccaiStartInfo.StandardInputEncoding = $ccaiNoPreamble
+}} elseif ([Console]::InputEncoding.GetPreamble().Length -gt 0) {{
+    try {{
+        [Console]::InputEncoding = $ccaiNoPreamble
+    }} catch {{
+        # No console to set the code page of: set the cached encoding instead.
+        $ccaiField = [Console].GetField('inputEncoding', [Reflection.BindingFlags] 'NonPublic, Static')
+        if ($null -ne $ccaiField) {{
+            $ccaiField.SetValue($null, $ccaiNoPreamble)
+        }}
+    }}
+}}
 $ccaiProcess = [System.Diagnostics.Process]::Start($ccaiStartInfo)
 try {{
     $ccaiInput = $ccaiProcess.StandardInput.BaseStream
