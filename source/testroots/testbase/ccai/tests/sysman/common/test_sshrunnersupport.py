@@ -20,6 +20,7 @@ from ccai.aspects.aspectscmd import ActionPattern, AspectsCmd
 from ccai.sysman.common.sshrunnersupport import (
     INTEROP_SSH_EXCEPTIONS_MODULE,
     LOSSLESS_DECODE_ERRORS,
+    OutputStreamRelay,
     PARAMIKO_BUFFERED_PIPE_MODULE,
     PARAMIKO_MODULE,
     PERMISSIVE_EXPECTED_STATUS,
@@ -30,6 +31,7 @@ from ccai.sysman.common.sshrunnersupport import (
     SSH_ERROR_TIMEOUT,
     SSH_ERROR_UNKNOWN,
     SSH_RUNNER_CAPABILITIES,
+    SSH_STREAMING_RUNNER_CAPABILITIES,
     classify_ssh_error,
     lossless_output_bytes,
     run_aspects,
@@ -227,4 +229,69 @@ def test_lossless_output_bytes_recover_bytes_that_are_not_utf8():
     text = raw.decode("utf-8", LOSSLESS_DECODE_ERRORS)
     testbase.assert_equal(lossless_output_bytes(text), raw)
     testbase.assert_equal(lossless_output_bytes(None), b"")
+    return
+
+
+# ----------------------------------------------------------------------
+# Streaming (interop 2.1.0 run_cmd on_output / on_error)
+# ----------------------------------------------------------------------
+def test_streaming_capabilities_add_only_streaming_output():
+    testbase.assert_false(SSH_RUNNER_CAPABILITIES.streaming_output)
+    testbase.assert_true(SSH_STREAMING_RUNNER_CAPABILITIES.streaming_output)
+    for name in ("private_stdin", "binary_stdin", "secret_args"):
+        testbase.assert_equal(getattr(SSH_STREAMING_RUNNER_CAPABILITIES, name), getattr(SSH_RUNNER_CAPABILITIES, name))
+    return
+
+
+def test_relay_passes_only_the_given_callbacks_and_utf8_chunks_unchanged():
+    out = []
+    relay = OutputStreamRelay(out.append, None)
+    kwargs = relay.run_cmd_kwargs()
+    testbase.assert_equal(sorted(kwargs), ["on_output"])
+    kwargs["on_output"]("caf\u00e9 ")
+    kwargs["on_output"]("a\udcffb")
+    relay.finish()
+    testbase.assert_equal(out, ["caf\u00e9 ", "a\udcffb"])
+    testbase.assert_equal(OutputStreamRelay(None, None).run_cmd_kwargs(), {})
+    return
+
+
+def test_relay_redecodes_chunks_in_the_output_encoding_keeping_split_characters_whole():
+    """
+        cp850 bytes reach SshAgent as lossless UTF-8 text; the relay decodes
+        them in cp850, and a multi-byte encoding split between two chunks
+        (UTF-16-LE here) is delivered whole.
+    """
+    err = []
+    relay = OutputStreamRelay(None, err.append, output_encoding="cp850")
+    forward = relay.run_cmd_kwargs()["on_error"]
+    forward("\u00e9".encode("cp850").decode("utf-8", LOSSLESS_DECODE_ERRORS))
+    testbase.assert_equal(err, ["\u00e9"])
+
+    out = []
+    relay = OutputStreamRelay(out.append, None, output_encoding="utf-16-le")
+    forward = relay.run_cmd_kwargs()["on_output"]
+    data = "h\u00e9".encode("utf-16-le")
+    forward(data[:3].decode("utf-8", LOSSLESS_DECODE_ERRORS))
+    forward(data[3:].decode("utf-8", LOSSLESS_DECODE_ERRORS))
+    relay.finish()
+    testbase.assert_equal("".join(out), "h\u00e9")
+    return
+
+
+def test_relay_recognises_the_exception_a_callback_raised():
+    class CallbackStop(Exception):
+        pass
+
+    def on_output(text):
+        raise CallbackStop(text)
+
+    relay = OutputStreamRelay(on_output, None)
+    raised = None
+    try:
+        relay.run_cmd_kwargs()["on_output"]("x")
+    except CallbackStop as xcpt:
+        raised = xcpt
+    testbase.assert_true(relay.is_callback_error(raised))
+    testbase.assert_false(relay.is_callback_error(RuntimeError("transport")))
     return
