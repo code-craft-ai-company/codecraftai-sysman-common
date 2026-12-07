@@ -1,6 +1,6 @@
 [project]
 name = "codecraftai-sysman-common"
-version = "1.4.0"
+version = "1.5.0"
 description = "Code Craft AI - System Management Common Foundation"
 readme = "README.rst"
 license = "LicenseRef-CodeCraftAI-Source-Available"
@@ -14,7 +14,7 @@ classifiers = [
 ]
 requires-python = ">=3.10,<4.0"
 dependencies = [
-    "codecraftai-foundations>=1.0.0,<2.0.0",
+    "codecraftai-foundations>=1.5.0,<2.0.0",
 ]
 
 [project.urls]
